@@ -69,7 +69,19 @@ python3 zygisk/package_zip.py verify <zip> --profile magisk
 
 ## 签名
 
-本轮产物用**测试密钥**签名（`CN=WCX Test Build`），只用于内部验证，不能作为发布件。正式出包必须使用项目固定 keystore，按 `app/build.gradle.kts` 的解析顺序提供：
+本轮产物用**测试密钥**签名，只用于内部验证，不能作为发布件。当前使用的测试密钥只存在于构建机，不进仓库：
+
+| 项 | 值 |
+|---|---|
+| keystore | `/root/build/keys/payload-test.jks`（PKCS12） |
+| alias | `wcx` |
+| store / key 密码 | `wcx-store-pass` |
+| 证书 | `CN=WCX internal test, O=WCX, C=CN` |
+| 证书 SHA-256 | `0881c532fbe38dfcb9bc05919475cff790b8045c4af302049c44c763a11790a4` |
+
+同目录的 `/root/build/keys/test-keystore.jks` 是更早的测试密钥，密码已丢失、无法再签名，仅作历史产物比对用。重建构建机时按上表重新生成（`keytool -genkeypair -storetype PKCS12 -alias wcx -keyalg RSA -keysize 2048 -validity 10000`）即可。
+
+正式出包必须使用项目固定 keystore，按 `app/build.gradle.kts` 的解析顺序提供：
 
 ```bash
 export WEKIT_KEYSTORE_FILE=/path/to/wcx-keystore.jks
