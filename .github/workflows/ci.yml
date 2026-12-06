@@ -297,10 +297,14 @@ jobs:
 
       - name: Install system dependencies
         run: |
-          # lsplant 的 build.rs 走 CMake/Ninja；镜像里已有，缺了再补。
-          command -v cmake >/dev/null || sudo apt-get install -y cmake
+          # LSPlant 的 C++ 模块源码在 CMake 4.x 下会被强制合成 `import std`，
+          # 并去扫宿主 GCC 15 的 libstdc++（/usr/include/c++/15/bits/std.cc），
+          # NDK 的 clang 扫不了那份源码，build.rs 的 CMAKE_CXX_MODULE_STD=OFF
+          # 在 4.x 也不再生效。铉在验证过的 3.31.6（与构建机一致）。
+          python3 -m pip install --user "cmake==3.31.6"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           command -v ninja >/dev/null || sudo apt-get install -y ninja-build
-          cmake --version | head -1
+          "$HOME/.local/bin/cmake" --version | head -1
 
       # .gitmodules 里 third_party/lsplant 是 update = none（它自己的测试子模块走
       # SSH），所以 checkout 的 recursive 拿不到，需要脚本显式初始化 + 取 dex_builder。
