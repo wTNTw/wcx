@@ -10,6 +10,9 @@ set -eu
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out=${1:-$root/zygisk/dist}
+# 后面会 cd 到 crate 目录，相对路径必须在这里转成绝对路径。
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
 
 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
 [ -n "$sdk" ] || { echo "set ANDROID_HOME" >&2; exit 1; }
