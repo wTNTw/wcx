@@ -39,7 +39,9 @@ jobs:
     timeout-minutes: 150
     runs-on: ubuntu-latest
     if: |
-      github.event_name == 'workflow_dispatch' || 
+      # zygisk 分支的手动触发只跑下面的 zygisk-module job：那边的常规 APK 出包
+      # 需要正式签名 Secrets，本仓库没有。
+      (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/zygisk') || 
       startsWith(github.ref, 'refs/tags/') ||
       (
         !startsWith(github.event.head_commit.message, '[skip ci]') && 
@@ -246,6 +248,131 @@ jobs:
         with:
           name: wcx-mapping
           path: dist/mapping/*.txt
+
+  # Zygisk 部署的模块包（payload APK + loader .so + 管理器脚本）。
+  # 只在手动 workflow_dispatch 时跑，不影响上游 build job 的常规 APK 出包路径。
+  zygisk-module:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Grant execute permission
+        run: chmod +x gradlew
+
+      # 只编 arm64-v8a：payload 取 legacy/arm64 变体，loader 也只支持 arm64。
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: aarch64-linux-android
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: . -> target
+
+      - name: Cache Gradle build cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/configuration-cache
+          key: zygisk-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/gradle.properties') }}
+          restore-keys: |
+            zygisk-${{ runner.os }}-
+            gradle-${{ runner.os }}-
+
+      - name: Install system dependencies
+        run: |
+          # lsplant 的 build.rs 走 CMake/Ninja；镜像里已有，缺了再补。
+          command -v cmake >/dev/null || sudo apt-get install -y cmake
+          command -v ninja >/dev/null || sudo apt-get install -y ninja-build
+          cmake --version | head -1
+
+      # .gitmodules 里 third_party/lsplant 是 update = none（它自己的测试子模块走
+      # SSH），所以 checkout 的 recursive 拿不到，需要脚本显式初始化 + 取 dex_builder。
+      - name: Prepare Zygisk native dependencies
+        run: sh zygisk/native/prepare-deps.sh
+
+      - name: Build native library (arm64 only)
+        run: |
+          cargo xtask configure
+          cargo xtask build --native-only --abi arm64-v8a
+
+      - name: Build Zygisk loader
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          sh zygisk/native/build.sh dist/zygisk
+          ls -l dist/zygisk/zygisk/arm64-v8a.so
+
+      # 正式签名 keystore 只在上游作者手里，CI 用一次性的测试密钥签 payload。
+      # payload 由 loader 从模块目录按文件加载，不做签名校验，仅需可解析。
+      - name: Build payload (test-signed)
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          KS="$RUNNER_TEMP/wcx-ci-test.jks"
+          keytool -genkeypair -keystore "$KS" -storetype PKCS12 \
+            -alias wcx -keyalg RSA -keysize 2048 -validity 3650 \
+            -storepass wcx-store-pass -keypass wcx-store-pass \
+            -dname 'CN=WCX CI test build, O=WCX, C=CN'
+          export WEKIT_KEYSTORE_FILE="$KS"
+          export WEKIT_KEYSTORE_PASSWORD=wcx-store-pass
+          export WEKIT_KEY_ALIAS=wcx
+          export WEKIT_KEY_PASSWORD=wcx-store-pass
+          ./gradlew :app:assembleLegacyRelease -PwcxZygisk=true --console=plain
+          cp app/build/outputs/apk/legacy/release/app-legacy-arm64-v8a-release.apk dist/zygisk/payload.apk
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs dist/zygisk/payload.apk | grep -E 'SHA-256 digest'
+
+      - name: Pack manager modules
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          for manager in magisk kernelsu apatch; do
+            python3 zygisk/package_zip.py pack \
+              --apk dist/zygisk/payload.apk \
+              --loader dist/zygisk/zygisk/arm64-v8a.so \
+              --manager "$manager" \
+              --output "dist/wcx-zygisk-$manager.zip"
+            python3 zygisk/package_zip.py verify "dist/wcx-zygisk-$manager.zip" --profile "$manager"
+          done
+
+      - name: Summarize artifacts
+        run: |
+          {
+            echo "### Zygisk 模块包（测试签名）"
+            echo
+            echo '| 文件 | 大小 | SHA-256 |'
+            echo '|---|---|---|'
+            for f in dist/wcx-zygisk-*.zip dist/zygisk/payload.apk; do
+              echo "| $(basename "$f") | $(stat -c%s "$f") B | $(sha256sum "$f" | cut -d' ' -f1) |"
+            done
+            echo
+            echo 'payload 与模块包均为一次性测试密钥签名，不能作为发布件。'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Zygisk modules
+        uses: actions/upload-artifact@v7
+        with:
+          name: wcx-zygisk-modules
+          path: |
+            dist/wcx-zygisk-*.zip
+            dist/zygisk/payload.apk
 
   publish-dev:
     needs: build
