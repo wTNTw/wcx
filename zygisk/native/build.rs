@@ -38,7 +38,13 @@ fn main() {
             )
             .define("ANDROID_ABI", "arm64-v8a")
             .define("ANDROID_PLATFORM", format!("android-{api}"))
-            .define("ANDROID_STL", "c++_static");
+            .define("ANDROID_STL", "c++_static")
+            // LSPlant 顶层 CMakeLists 会自己 cmake_minimum_required(3.28) + 设
+            // CXX_STANDARD 23，父目录的 policy 设置不传进去；命令行 cache 定义
+            // 才在所有子目录生效。新版 CMake 会对 C++23 目标自动 import <std>
+            // 并去扫宿主编译器的 libstdc++（/usr/include/c++/N/bits/std.cc），
+            // NDK clang 扫不了它，构建直接失败。这里关掉自动导入。
+            .define("CMAKE_CXX_MODULE_STD", "OFF");
         let lsplant = root.join("third_party/lsplant");
         println!(
             "cargo:rerun-if-changed={}",
