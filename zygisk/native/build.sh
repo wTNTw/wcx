@@ -19,6 +19,17 @@ ndk_version=$(sed -n 's/^ndk *= *"\(.*\)"$/\1/p' "$root/gradle/libs.versions.tom
 min_sdk=$(sed -n 's/^minSdk *= *"\(.*\)"$/\1/p' "$root/gradle/libs.versions.toml")
 
 ndk_dir="$sdk/ndk/$ndk_version"
+if [ ! -d "$ndk_dir" ]; then
+    # 钉的版本没装时，回落成「主版本 >= 29 的最高可用 NDK」，与
+    # xtask configure / ConfigureCargoTask.kt 的选择策略保持一致（CI runner
+    # 通常只预装其中一两个版本）。
+    fallback=$(ls -d "$sdk"/ndk/* 2>/dev/null | sed 's|.*/||' | \
+        awk -F. '$1 + 0 >= 29' | sort -V | tail -1)
+    if [ -n "$fallback" ]; then
+        echo "NDK $ndk_version not installed; falling back to $fallback" >&2
+        ndk_dir="$sdk/ndk/$fallback"
+    fi
+fi
 [ -d "$ndk_dir" ] || { echo "NDK not found: $ndk_dir" >&2; exit 1; }
 
 export WCX_ANDROID_NDK="$ndk_dir"
