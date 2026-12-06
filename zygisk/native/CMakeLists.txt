@@ -1,6 +1,14 @@
 cmake_minimum_required(VERSION 3.28)
 project(wcx_zygisk_native LANGUAGES C)
 
+# CMake 3.30+ 在 C++23 目标上会自动 `import std`，为此去扫描**宿主编译器**的
+# libstdc++ 模块源码（/usr/include/c++/15/bits/std.cc），而 NDK 的 clang 扫不了
+# GCC 15 的这份源码，构建直接失败。这个项目不需要 C++ 模块，关掉扫描与自动导入。
+if(POLICY CMP0155)
+    cmake_policy(SET CMP0155 OLD)
+endif()
+set(CMAKE_CXX_MODULE_STD OFF)
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
