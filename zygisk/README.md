@@ -17,7 +17,9 @@
 
 ## 构建
 
-需要：JDK 21、Android SDK（platform 37.0、build-tools 37.0.0、NDK 30.0.14904198）、Rust + `aarch64-linux-android` target、CMake ≥ 3.28、Ninja、Python 3。
+需要：JDK 21、Android SDK（platform 37.0、build-tools 37.0.0、NDK 30.0.14904198）、Rust + `aarch64-linux-android` target、CMake ≥ 3.28（**≤ 3.31**）、Ninja、Python 3。
+
+> CMake 不要用 4.x：它会对 LSPlant 的 C++23 模块目标强制合成 `import std`，去扫宿主编译器的 libstdc++（如 `/usr/include/c++/15/bits/std.cc`），NDK 的 clang 扫不了这份源码，构建在 `Build Zygisk loader` 阶段直接失败。验证过的版本是 3.31.6；CI 里也钉在这个版本（`cmake==3.31.6`）。NDK 若没装上面钉的版本，`build.sh` 会回落成「主版本 ≥ 29 的最高可用版本」，与 `xtask configure` 的策略一致。
 
 ```bash
 export ANDROID_HOME=/opt/android-sdk
