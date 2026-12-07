@@ -1,32 +1,10 @@
 name: CI
 
 # Trigger CI rebuild for v125 returnType fixes
+# 手动触发专用：本仓库不再在 push / 合并上游 / PR 时自动构建。
+# 需要出包时用 Actions 页面「Run workflow」，或
+#   gh workflow run CI --repo wTNTw/wcx --ref <branch>
 on:
-  push:
-    branches:
-      - master
-      - dev
-    tags:
-      - 'v*'
-    paths-ignore:
-      - '**/*.md'
-      - '**/*.txt'
-      - '.editorconfig'
-      - '.gitignore'
-      - '.idea/**'
-      - '**/*.js'
-      - 'docs/**'
-  pull_request:
-    branches:
-      - master
-    paths-ignore:
-      - '**/*.md'
-      - '**/*.txt'
-      - '.editorconfig'
-      - '.gitignore'
-      - '.idea/**'
-      - '**/*.js'
-      - 'docs/**'
   workflow_dispatch:
 
 permissions:
