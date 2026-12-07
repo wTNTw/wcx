@@ -42,6 +42,7 @@ import com.Johnny.wcx.ui.utils.dpToPx
 import com.Johnny.wcx.ui.utils.findViewWhich
 import com.Johnny.wcx.ui.utils.setLifecycleOwner
 import com.Johnny.wcx.ui.utils.theme.InjectedUiTheme
+import com.Johnny.wcx.ui.utils.theme.ModuleTheme
 import com.Johnny.wcx.utils.HookHandle
 import com.Johnny.wcx.utils.WeLogger
 import com.Johnny.wcx.utils.android.showToast
@@ -513,7 +514,7 @@ object HomeSidePanel : SwitchFeature() {
             panelView.isClickable = true
             panelView.setLifecycleOwner(LifecycleOwnerProvider.getOrCreate(activity))
             panelView.setContent {
-                InjectedUiTheme {
+                ModuleTheme {
                     LaunchedEffect(panelState) {
                         val messagesJob = launch(start = CoroutineStart.UNDISPATCHED) {
                             panelState.messages.collect { message ->
