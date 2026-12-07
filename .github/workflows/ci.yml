@@ -1,32 +1,10 @@
 name: CI
 
 # Trigger CI rebuild for v125 returnType fixes
+# 手动触发专用：本仓库不再在 push / 合并 / PR 时自动构建。
+# 需要出包时用 Actions 页面「Run workflow」或
+#   gh workflow run CI --repo wTNTw/wcx --ref <branch>
 on:
-  push:
-    branches:
-      - master
-      - dev
-    tags:
-      - 'v*'
-    paths-ignore:
-      - '**/*.md'
-      - '**/*.txt'
-      - '.editorconfig'
-      - '.gitignore'
-      - '.idea/**'
-      - '**/*.js'
-      - 'docs/**'
-  pull_request:
-    branches:
-      - master
-    paths-ignore:
-      - '**/*.md'
-      - '**/*.txt'
-      - '.editorconfig'
-      - '.gitignore'
-      - '.idea/**'
-      - '**/*.js'
-      - 'docs/**'
   workflow_dispatch:
 
 permissions:
@@ -40,17 +18,9 @@ jobs:
     runs-on: ubuntu-latest
     # zygisk 分支的手动触发只跑下面的 zygisk-module job：那边的常规 APK 出包
     # 需要正式签名 Secrets，本仓库没有。
-    if: |
-      (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/zygisk') || 
-      startsWith(github.ref, 'refs/tags/') ||
-      (
-        !startsWith(github.event.head_commit.message, '[skip ci]') && 
-        (
-          github.ref == 'refs/heads/master' ||
-          github.ref == 'refs/heads/dev' ||
-          github.event_name == 'pull_request'
-        )
-      )
+    # 手动触发时：zygisk 分支只跑模块 job；其余分支照常出普通 APK。
+    # 正式签名 Secrets 不在本仓库，其它分支会在 Prepare keystore 处失败，这是预期。
+    if: github.ref != 'refs/heads/zygisk'
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -383,7 +353,7 @@ jobs:
     runs-on: ubuntu-latest
     # dev 分支构建成功后自动把 4 个 APK 更新到 dev-test Release，
     # 不再需要本地下载/上传搬运
-    if: ${{ success() && github.ref == 'refs/heads/dev' }}
+    if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
     permissions:
       contents: write
 
@@ -413,7 +383,7 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
-    if: ${{ success() && github.ref == 'refs/heads/master' }}
+    if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     permissions:
       contents: write
 
