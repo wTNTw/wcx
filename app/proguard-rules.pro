@@ -143,6 +143,9 @@
     java.lang.String d;
 }
 
+# 模块「已适配微信版本」通过反射读 WeChatVersions 的 MM_* 常量，R8 内联后会删字段导致显示不可用
+-keep class com.Johnny.wcx.constants.WeChatVersions { *; }
+
 # ── Zygisk payload entry ─────────────────────────────────────────────────────
 # ZygiskEntry and ArtHookBridge are resolved by FQN from native
 # (postAppSpecialize / RegisterNatives), so R8 must keep their names and all
