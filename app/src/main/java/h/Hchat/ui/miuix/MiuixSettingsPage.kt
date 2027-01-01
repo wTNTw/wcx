@@ -240,6 +240,8 @@ import h.Hchat.hooks.items.callmedialimit.CallMediaLimitSettings
 import h.Hchat.hooks.items.callmedialimit.CallRingtoneBlockFeature
 import h.Hchat.hooks.items.chattime.ChatTimeStyleFeature
 import h.Hchat.hooks.items.chattime.ChatTimeStyleSettings
+import h.Hchat.hooks.items.advancedpin.AdvancedPinFeature
+import h.Hchat.hooks.items.advancedpin.AdvancedPinSettings
 import h.Hchat.hooks.items.conversationgroup.ConversationGroup
 import h.Hchat.hooks.items.conversationgroup.ConversationGroupFeature
 import h.Hchat.hooks.items.conversationgroup.ConversationGroupPickerSupport
@@ -282,6 +284,13 @@ import h.Hchat.hooks.items.grouplabel.QuickGroupChatLabelFeature
 import h.Hchat.hooks.items.grouplabel.QuickGroupChatLabelSettings
 import h.Hchat.hooks.items.groupnicknamecolor.GroupNicknameColorSettings
 import h.Hchat.hooks.items.groupnicknamecolor.GroupNicknameColorStore
+import h.Hchat.hooks.items.groupmanage.AutoJoinGroupProvider
+import h.Hchat.hooks.items.groupmanage.AutoJoinMode
+import h.Hchat.hooks.items.groupmanage.AutoJoinRuntime
+import h.Hchat.hooks.items.groupmanage.DeleteInvalidGroupsProvider
+import h.Hchat.hooks.items.groupmanage.GroupBatch
+import h.Hchat.hooks.items.groupmanage.GroupManagementSettings
+import h.Hchat.hooks.items.groupmanage.SaveGroupsProvider
 import h.Hchat.hooks.items.grouprename.GroupRenameMonitorFeature
 import h.Hchat.hooks.items.grouprename.GroupRenameReplyTemplate
 import h.Hchat.hooks.items.grouprename.GroupRenameMonitorSettings
@@ -477,8 +486,8 @@ import h.Hchat.ui.FeatureSettingsProvider
 import h.Hchat.ui.UIRegistry
 import h.Hchat.utils.KavaReflector
 import h.Hchat.utils.KeywordReplacementRule
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
+import com.Johnny.wcx.loader.compat.XC_MethodHook
+import com.Johnny.wcx.loader.compat.XposedBridge
 import org.json.JSONArray
 import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.BreadcrumbBar
@@ -2647,6 +2656,7 @@ internal object HchatConfigBackup {
         CustomFriendAvatarSettings.PREFS_NAME,
         MessageBlockSettings.PREFS_NAME,
         GroupLeaveMonitorSettings.PREFS_NAME,
+        GroupManagementSettings.PREFS_NAME,
         GroupRenameMonitorSettings.PREFS_NAME,
         MultiRecallSettings.PREFS_NAME,
         VoiceForwardSettings.PREFS_NAME,
@@ -2706,6 +2716,10 @@ internal object HchatConfigBackup {
             var itemCount = 0
             prefsNames.forEach { name ->
                 val entries = prefsJson.optJSONObject(name) ?: return@forEach
+                if (name == GroupManagementSettings.PREFS_NAME) {
+                    itemCount += importGroupManagement(context, entries)
+                    return@forEach
+                }
                 val editor = HchatStorage.preferences(context, name).edit().clear()
                 val keys = entries.keys()
                 while (keys.hasNext()) {
@@ -2719,6 +2733,51 @@ internal object HchatConfigBackup {
             }
             itemCount
         }.getOrDefault(0)
+    }
+
+    private fun importGroupManagement(context: Context, entries: JSONObject): Int {
+        val prefs = HchatStorage.preferences(context, GroupManagementSettings.PREFS_NAME)
+        val sinceKey = GroupManagementSettings.KEY_AUTO_JOIN_SINCE
+        val modeKey = GroupManagementSettings.KEY_AUTO_JOIN_MODE
+        val recordsKey = GroupManagementSettings.KEY_DELETE_CHAT_RECORDS
+        val inviterKeys = listOf(GroupManagementSettings.KEY_AUTO_JOIN_WHITELIST, GroupManagementSettings.KEY_AUTO_JOIN_BLACKLIST)
+        val since = entries.optJSONObject(sinceKey)?.takeIf { it.optString(KEY_TYPE) == TYPE_LONG }
+            ?.opt(KEY_VALUE) as? Number
+        if (entries.has(sinceKey) && since == null) return 0
+        val mode = entries.optJSONObject(modeKey)?.takeIf { it.optString(KEY_TYPE) == TYPE_STRING }
+            ?.optString(KEY_VALUE)
+        if (entries.has(modeKey) && AutoJoinMode.entries.none { it.name == mode }) return 0
+        val lists = mutableMapOf<String, Set<String>>()
+        for (key in inviterKeys) {
+            if (entries.has(key)) {
+                val entry = entries.optJSONObject(key)?.takeIf { it.optString(KEY_TYPE) == TYPE_STRING_SET }
+                val array = entry?.optJSONArray(KEY_VALUE) ?: return 0
+                val ids = linkedSetOf<String>()
+                for (i in 0 until array.length()) {
+                    val id = array.opt(i) as? String ?: return 0
+                    if (id.isNotBlank()) ids.add(id)
+                }
+                lists[key] = ids
+            } else if (mode != null) {
+                lists[key] = emptySet()
+            }
+        }
+        val deleteRecords = entries.optJSONObject(recordsKey)?.takeIf { it.optString(KEY_TYPE) == TYPE_BOOLEAN }
+            ?.opt(KEY_VALUE) as? Boolean
+        val count = inviterKeys.count(entries::has) + listOfNotNull(mode, since, deleteRecords).size
+        if (count == 0) return 0
+        // FastKV 每次 put 立即可见，使用同一个锁与运行时的配置快照读取互斥。
+        val committed = synchronized(prefs) {
+            val editor = prefs.edit()
+            lists.forEach { (key, ids) -> editor.putStringSet(key, ids) }
+            if (mode != null) editor.putString(modeKey, mode)
+            if (deleteRecords != null) editor.putBoolean(recordsKey, deleteRecords)
+            if (since != null) editor.putLong(sinceKey, if (since.toLong() > 0L) System.currentTimeMillis() else 0L)
+            editor.commit()
+        }
+        if (!committed) return 0
+        if (since != null) AutoJoinRuntime.onSettingChanged()
+        return count
     }
 
     private fun encodePreferenceValue(value: Any?): JSONObject? {
@@ -3116,7 +3175,10 @@ internal fun practicalFeatureGroups(
                 GroupChatLabelFeature.ID,
                 AtAllNotificationBlockFeature.ID,
                 GroupLeaveMonitorFeature.ID,
-                GroupRenameMonitorFeature.ID
+                GroupRenameMonitorFeature.ID,
+                AutoJoinGroupProvider.featureId(),
+                DeleteInvalidGroupsProvider.featureId(),
+                SaveGroupsProvider.featureId()
             )
         ),
         FeatureGroupEntry(
@@ -3791,6 +3853,9 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         ConversationGroupFeature.ID -> listOf(
             "会话分组", "聊天分组", "嵌套分组", "归拢会话", "隐藏会话", "移动会话", "分组管理"
         )
+        DeleteInvalidGroupsProvider.featureId() -> listOf("被踢的群", "群聊解散", "清理无效群", "批量删群", "删除聊天记录")
+        SaveGroupsProvider.featureId() -> listOf("群聊保存到通讯录", "未保存的群", "批量保存群聊")
+        AutoJoinGroupProvider.featureId() -> listOf("自动入群", "自动进群", "群聊邀请", "接受入群邀请", "邀请人白名单", "邀请人黑名单")
         ConversationTabsFeature.ID -> listOf(
             "标签分组", "顶栏分组", "全部会话", "未读会话", "群聊", "私聊", "公众号", "自定义标签", "标签图标"
         )
@@ -3853,6 +3918,7 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         SkipGlobalMiniProgramSplashAdsFeature.ID -> listOf("跳过全局小程序开屏广告", "小程序开屏广告", "启动广告", "全局广告")
         FakeLocationFeature.ID -> listOf("虚拟定位", "模拟定位", "小程序定位", "微信地图", "地图选点", "搜索地点", "经纬度", "GPS")
         GameEmojiFeature.ID -> listOf("指定骰子猜拳", "自定义骰子", "骰子点数", "猜拳结果", "剪刀", "石头", "布", "发送时选择")
+        AdvancedPinFeature.ID -> listOf("高级置顶", "取消高级置顶", "会话置顶", "置顶会话", "置顶聊天", "公众号置顶", "服务号置顶", "文件传输助手置顶")
         VoiceForwardFeature.ID -> listOf("语音转发", "语音保存", "合并语音", "合并MP3", "转发弹窗", "好友列表", "群聊列表", "语音列表", "批量转发")
         ScheduledTaskFeature.ID -> listOf("定时任务", "定时发送", "群发任务", "计划发送", "循环发送", "每日发送", "每周发送", "朋友圈", "图文", "视文")
         AutoRedPacketFeature.ID -> listOf(
@@ -4655,6 +4721,9 @@ internal fun FeatureSettingsPage(
         )
         QuickMarkReadFeature.ID -> QuickMarkReadMiuixPage(context, provider, onBack)
         AutoReplyFeature.ID -> AutoReplyMiuixPage(context, provider, onBack)
+        DeleteInvalidGroupsProvider.featureId() -> GroupBatchPage(context, provider, GroupBatch.DELETE, onBack)
+        SaveGroupsProvider.featureId() -> GroupBatchPage(context, provider, GroupBatch.SAVE, onBack)
+        AutoJoinGroupProvider.featureId() -> AutoJoinGroupPage(context, provider, onBack)
         AutoMessageForwardFeature.ID -> AutoMessageForwardMiuixPage(context, provider, onBack)
         ConversationGroupFeature.ID -> ConversationGroupMiuixPage(context, provider, onBack)
         ConversationTabsFeature.ID -> ConversationTabsMiuixPage(context, onBack)
@@ -4676,6 +4745,7 @@ internal fun FeatureSettingsPage(
         SkipGlobalMiniProgramSplashAdsFeature.ID -> SkipGlobalMiniProgramSplashAdsMiuixPage(context, provider, onBack)
         FakeLocationFeature.ID -> FakeLocationMiuixPage(context, provider, onBack)
         GameEmojiFeature.ID -> GameEmojiMiuixPage(context, provider, onBack)
+        AdvancedPinFeature.ID -> AdvancedPinMiuixPage(context, provider, onBack)
         QuickToolbarFeature.ID -> QuickToolbarMiuixPage(context, provider, onBack)
         FloatingChatFooterFeature.ID -> FloatingChatFooterMiuixPage(context, provider, onBack)
         FloatingChatTopBarFeature.ID -> FloatingChatTopBarMiuixPage(context, provider, onBack)
@@ -15850,3 +15920,44 @@ internal fun ZombieCheckMainPage(
         )
     }
 }
+
+@Composable
+internal fun AdvancedPinMiuixPage(
+    context: Context,
+    provider: FeatureSettingsProvider,
+    onBack: () -> Unit
+) {
+    val sp = remember { HchatStorage.preferences(context, AdvancedPinSettings.PREFS_NAME) }
+    val listState = rememberLazyListState()
+    val scrollBehavior = MiuixScrollBehavior()
+
+    PageScaffold(
+        title = provider.title(),
+        largeTitle = provider.title(),
+        scrollBehavior = scrollBehavior,
+        bottomBar = { BottomActionBar("返回", onBack) }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
+            state = listState,
+            contentPadding = PaddingValues(
+                top = padding.calculateTopPadding() + 8.dp,
+                bottom = padding.calculateBottomPadding() + 84.dp
+            )
+        ) {
+            item { SmallTitle(text = "会话列表") }
+            item {
+                SettingsCard {
+                    SwitchRow(
+                        sp,
+                        AdvancedPinSettings.KEY_ENABLE,
+                        "高级置顶",
+                        "长按任意会话后选择“高级置顶”，可置顶到微信原生置顶会话之上；公众号、文件传输助手、服务号等均支持，再次选择可取消",
+                        AdvancedPinSettings.DEFAULT_ENABLE
+                    )
+                }
+            }
+        }
+    }
+}
+

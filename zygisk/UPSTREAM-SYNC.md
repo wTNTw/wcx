@@ -6,7 +6,7 @@
 
 - `zygisk/`（native loader、backend 记录、模块模板、打包器、测试、文档）
 - `app/src/zygisk/`（Zygisk 专用 manifest / 入口 / 桥接 / Xposed 兼容层 / 库隐藏实现）
-- `app/src/xposed/assets/xposed_init`（从 `app/src/main/assets/` 迁出）
+- `app/src/xposed/assets/xposed_init`（已随上游 API102 迁移删除；上游改为 `app/src/legacy/assets/xposed_init`）
 - `app/src/main/java/com/Johnny/wcx/loader/utils/NativePayloadSource.kt`、`loader/abc/IModuleLibraryHider.kt`、`loader/abc/ModuleLibraryHiding.kt`
 
 上游若也在这些路径新增文件才会冲突；概率极低。
@@ -17,7 +17,7 @@
 
 | 文件 | 我们的改动 | 合并要点 |
 | --- | --- | --- |
-| `app/build.gradle.kts` | 约 10 行：`wcxZygisk` 属性开关；`if` 应用 `zygisk/payload.gradle`，否则把 `src/xposed/assets` 加进两个 flavor 的 assets | 上游若改 `sourceSets`/flavor 定义，保留我们的 `if/else` 分支即可；其余逻辑都在 `zygisk/payload.gradle`（Groovy，动态类型） |
+| `app/build.gradle.kts` | 约 6 行：`wcxZygisk` 属性开关，`if` 应用 `zygisk/payload.gradle` | 上游若改 `sourceSets`/flavor 定义，保留这个 `if` 分支即可；payload 怎么从 legacy flavor 里剔除 xp51 源码/资源都在 `zygisk/payload.gradle`（Groovy，动态类型） |
 | `app/src/main/java/com/Johnny/wcx/loader/utils/NativeLoader.kt` | 改为按需加载 + 支持 payload 库来源（`NativePayloadSource`） | 上游若改库列表或 MMKV 初始化，把新增库名同步进 `ensureLibrariesLoaded` 与 `mmkvLibLoader` |
 | `app/src/main/java/com/Johnny/wcx/loader/utils/HybridClassLoader.kt` | `moduleClassLoader` 字段 + 反射调 `ClassLoader.findClass`（避免父委派递归）+ 线程内重入保护 | 上游若重写 `findClass`，务必保留「不经父委派查 payload loader」和重入保护 |
 | `app/src/main/java/com/Johnny/wcx/loader/startup/UnifiedEntryPoint.kt` | 检测 `InMemoryDexClassLoader` 时登记 `HybridClassLoader.moduleClassLoader`（约 6 行） | 上游若改入口签名，保留该分支 |
@@ -34,7 +34,7 @@
 
 - `StartupAgent.kt`：拆出框架无关的 `prepare` / `initializeHost`
 - `UnifiedEntryPoint.kt`：改为通过 `IHookBridge` 注册生命周期回调（不再直连 `XposedBridge`）
-- `ModuleLoader.kt`：向两个入口注入 `hookBridge`
+- `ModuleLoader.kt`：向两个入口注入 `hookBridge`；`hookBridge == null` 时反射取 legacy `Xp51HookImpl`（上游已把 xp51 移进 legacy flavor，不能静态引用）
 - `ModuleLoadStatus.kt`、`StartupInfo.kt`、`ModuleHealthScreen.kt`：启动状态诊断
 - `WeLauncher.kt`：1 行（hchat 引导）
 

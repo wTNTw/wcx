@@ -51,7 +51,7 @@ done
 
 `pack` 只接受显式路径，不会在 `app/build/outputs` 里挑选历史产物。它会拒绝不含 Zygisk 入口类的 APK（即未带 `-PwcxZygisk=true` 构建的普通包），校验失败时不会覆盖已有 ZIP。
 
-`-PwcxZygisk=true` 只在该次调用中把 `app/src/zygisk/java` 加入 `main`、并从资源中排除 `assets/xposed_init`。不带该属性时构建输入与任务图与之前一致。
+`-PwcxZygisk=true` 只在该次调用中把 `app/src/zygisk/java` 加入 `main`、并清掉 legacy flavor 的 Xp51 入口源码与 `assets/xposed_init`（上游把 xp51 入口隔离在 `src/legacy`）。不带该属性时构建输入与任务图与之前一致。
 
 ## 校验
 

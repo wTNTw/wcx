@@ -3,7 +3,6 @@ package com.Johnny.wcx.loader.entry.common
 import com.Johnny.wcx.features.core.FeaturesProvider
 import com.Johnny.wcx.loader.abc.IHookBridge
 import com.Johnny.wcx.loader.abc.ILoaderService
-import com.Johnny.wcx.loader.entry.xp51.Xp51HookImpl
 import com.Johnny.wcx.loader.startup.ModuleLoadStatus
 import com.Johnny.wcx.loader.startup.UnifiedEntryPoint
 import com.Johnny.wcx.loader.startup.XposedStartup
@@ -27,6 +26,13 @@ object ModuleLoader {
         savedHostClassLoader = hostClassLoader
         savedModulePath = modulePath
     }
+
+    @JvmStatic
+    fun getHookBridge(): IHookBridge? = savedHookBridge
+
+    @JvmStatic
+    fun getHostClassLoader(): ClassLoader? =
+        if (::savedHostClassLoader.isInitialized) savedHostClassLoader else null
 
     @Suppress("unused")
     @JvmStatic
@@ -57,7 +63,11 @@ object ModuleLoader {
         WeLogger.i(TAG, "loading in entry point $entryPoint (framework=${framework ?: "unknown"})")
         runCatching {
             // Older entry points can omit the bridge but have historically used legacy Xposed for startup hooks.
-            val startupBridge = hookBridge ?: Xp51HookImpl.INSTANCE
+            // 上游把 xp51 入口隔离进 legacy flavor（src/legacy），main 不能静态引用 Xp51HookImpl，
+            // 否则 standard flavor 编译失败；改为反射获取，不存在时（standard / Zygisk payload）
+            // 走现有的失败诊断分支。
+            val startupBridge = hookBridge ?: legacyXposedBridge()
+                ?: error("HookBridge 未提供，且当前变体不含 legacy Xposed 入口")
             UnifiedEntryPoint.entry(initialClassLoader, startupBridge) { application ->
                 val recording = ModuleLoadStatus.beginInitialization()
                 runCatching {
@@ -74,6 +84,12 @@ object ModuleLoader {
             WeLogger.e(TAG, "UnifiedEntryPoint failed", it)
         }
     }
+
+    private fun legacyXposedBridge(): IHookBridge? = runCatching {
+        Class.forName("com.Johnny.wcx.loader.entry.xp51.Xp51HookImpl")
+            .getField("INSTANCE")
+            .get(null) as? IHookBridge
+    }.getOrNull()
 
     /**
      * Hot-reload: re-apply all features with current settings.

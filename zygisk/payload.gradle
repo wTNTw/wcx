@@ -15,6 +15,12 @@ android {
         legacy {
             // Overlay removes the Xposed module metadata from the payload manifest.
             manifest.srcFile 'src/zygisk/AndroidManifest.xml'
+            // 上游把 Xp51 legacy 入口和 assets/xposed_init 隔离到 legacy flavor 的
+            // src/legacy 下。payload 借用 legacy flavor 的 manifest overlay 构建，
+            // 但绝不能携带 Xposed 入口声明或 xp51 源码/资源，这里清空它们。
+            java.setSrcDirs([])
+            kotlin.setSrcDirs([])
+            assets.setSrcDirs([])
         }
     }
     // The payload is only assembled by name; skip the vital lint pass, which

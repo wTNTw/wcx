@@ -15,6 +15,7 @@ import android.graphics.Color as AndroidColor
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.media.RingtoneManager
 import android.media.ThumbnailUtils
 import android.os.Build
@@ -469,8 +470,8 @@ import h.Hchat.ui.FeatureSettingsProvider
 import h.Hchat.ui.UIRegistry
 import h.Hchat.utils.KavaReflector
 import h.Hchat.utils.KeywordReplacementRule
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
+import com.Johnny.wcx.loader.compat.XC_MethodHook
+import com.Johnny.wcx.loader.compat.XposedBridge
 import org.json.JSONArray
 import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.BreadcrumbBar
@@ -1731,33 +1732,16 @@ internal fun GameEmojiMiuixPage(
     provider: FeatureSettingsProvider,
     onBack: () -> Unit
 ) {
-    val sp = remember { HchatStorage.preferences(context, GameEmojiSettings.PREFS_NAME) }
-    var fixedResult by remember {
-        mutableStateOf(
-            sp.getBoolean(
-                GameEmojiSettings.KEY_FIXED_RESULT,
-                GameEmojiSettings.DEFAULT_FIXED_RESULT
-            )
-        )
-    }
-    var pickBeforeSend by remember {
-        mutableStateOf(
-            sp.getBoolean(
-                GameEmojiSettings.KEY_PICK_BEFORE_SEND,
-                GameEmojiSettings.DEFAULT_PICK_BEFORE_SEND
-            )
-        )
-    }
-    var diceResult by remember {
-        mutableStateOf(
-            sp.getInt(GameEmojiSettings.KEY_DICE_RESULT, GameEmojiSettings.DEFAULT_DICE_RESULT)
-                .coerceIn(1, 6)
-        )
-    }
-    var rpsResult by remember {
-        mutableStateOf(
-            sp.getInt(GameEmojiSettings.KEY_RPS_RESULT, GameEmojiSettings.DEFAULT_RPS_RESULT)
-                .coerceIn(GameEmojiSettings.RPS_SCISSORS, GameEmojiSettings.RPS_PAPER)
+    val sp = remember(context) { HchatStorage.preferences(context, GameEmojiSettings.PREFS_NAME) }
+    var mode by remember(context) { mutableStateOf(GameEmojiSettings.mode(context)) }
+    var diceResult by remember(context) { mutableStateOf(GameEmojiSettings.diceResult(context)) }
+    var rpsResult by remember(context) { mutableStateOf(GameEmojiSettings.rpsResult(context)) }
+    val modes = remember {
+        listOf(
+            OptionItem("关闭", GameEmojiSettings.MODE_OFF, "使用微信默认的随机结果"),
+            OptionItem("使用固定结果", GameEmojiSettings.MODE_FIXED, "点按发送下方设置的结果"),
+            OptionItem("点按选择", GameEmojiSettings.MODE_TAP, "点按骰子或猜拳，选择本次结果"),
+            OptionItem("长按选择", GameEmojiSettings.MODE_LONG_PRESS, "点按随机发送，长按选择本次结果")
         )
     }
     val listState = rememberLazyListState()
@@ -1777,45 +1761,21 @@ internal fun GameEmojiMiuixPage(
                 bottom = padding.calculateBottomPadding() + 84.dp
             )
         ) {
-            item { SmallTitle(text = "发送方式") }
             item {
                 SettingsCard {
-                    SwitchRow(
-                        checked = fixedResult,
-                        title = "使用固定结果",
-                        summary = "直接发送下方设置的骰子点数或猜拳结果",
-                        onCheckedChange = { checked ->
-                            fixedResult = checked
-                            if (checked) pickBeforeSend = false
-                            sp.edit()
-                                .putBoolean(GameEmojiSettings.KEY_FIXED_RESULT, checked)
-                                .putBoolean(
-                                    GameEmojiSettings.KEY_PICK_BEFORE_SEND,
-                                    if (checked) false else pickBeforeSend
-                                )
-                                .apply()
-                        }
-                    )
-                    InsetDivider()
-                    SwitchRow(
-                        checked = pickBeforeSend,
-                        title = "发送时选择",
-                        summary = "每次发送骰子或猜拳前弹出结果选择",
-                        onCheckedChange = { checked ->
-                            pickBeforeSend = checked
-                            if (checked) fixedResult = false
-                            sp.edit()
-                                .putBoolean(GameEmojiSettings.KEY_PICK_BEFORE_SEND, checked)
-                                .putBoolean(
-                                    GameEmojiSettings.KEY_FIXED_RESULT,
-                                    if (checked) false else fixedResult
-                                )
-                                .apply()
+                    PopupOptionRow(
+                        title = "发送方式",
+                        summary = modes.first { it.value == mode }.summary,
+                        options = modes,
+                        currentValue = mode,
+                        onValueChanged = { value ->
+                            mode = value
+                            sp.edit().putInt(GameEmojiSettings.KEY_MODE, value).apply()
                         }
                     )
                 }
             }
-            if (fixedResult) {
+            if (mode == GameEmojiSettings.MODE_FIXED) {
                 item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "固定结果") }
                 item {
                     SettingsCard {
@@ -2532,7 +2492,7 @@ internal fun HideChatAvatarMiuixPage(
                         sp,
                         HideChatAvatarSettings.KEY_HIDE_SELF,
                         "隐藏自己的头像",
-                        "在群聊和私聊中隐藏自己发送消息的头像",
+                        "隐藏自己发送消息的头像",
                         HideChatAvatarSettings.DEFAULT_HIDE_SELF
                     )
                     InsetDivider()
@@ -2540,8 +2500,28 @@ internal fun HideChatAvatarMiuixPage(
                         sp,
                         HideChatAvatarSettings.KEY_HIDE_OTHER,
                         "隐藏对方的头像",
-                        "在群聊和私聊中隐藏对方发送消息的头像",
+                        "隐藏对方发送消息的头像",
                         HideChatAvatarSettings.DEFAULT_HIDE_OTHER
+                    )
+                }
+            }
+            item { SmallTitle(text = "生效范围") }
+            item {
+                SettingsCard {
+                    SwitchRow(
+                        sp,
+                        HideChatAvatarSettings.KEY_HIDE_PRIVATE,
+                        "私聊隐藏头像",
+                        "在私聊中应用上面的隐藏头像设置；关闭后私聊头像恢复显示",
+                        HideChatAvatarSettings.DEFAULT_HIDE_PRIVATE
+                    )
+                    InsetDivider()
+                    SwitchRow(
+                        sp,
+                        HideChatAvatarSettings.KEY_HIDE_GROUP,
+                        "群聊隐藏头像",
+                        "在群聊中应用上面的隐藏头像设置；关闭后群聊头像恢复显示",
+                        HideChatAvatarSettings.DEFAULT_HIDE_GROUP
                     )
                 }
             }
@@ -9453,6 +9433,7 @@ internal fun AudioTransformPreviewEditor(
     clipStartMillis: Long,
     clipEndMillis: Long,
     enabled: Boolean,
+    previewSpeed: Float? = null,
     onRangeChange: (String, Long, Long) -> Unit
 ) {
     val context = LocalContext.current
@@ -9547,7 +9528,7 @@ internal fun AudioTransformPreviewEditor(
                             ?.coerceAtMost(duration.toLong())
                             ?: duration.toLong()
                         positionMillis = start.toInt()
-                        runCatching { preparedPlayer.seekTo(positionMillis) }
+                        if (positionMillis != 0) runCatching { preparedPlayer.seekTo(positionMillis) }
                         currentRangeChange(inputPath, start, end)
                     }
                     media.setOnCompletionListener { completed ->
@@ -9605,7 +9586,31 @@ internal fun AudioTransformPreviewEditor(
         }
     }
 
-    LaunchedEffect(enabled, player, playing, prepared, clipEnabled, clipStartMillis, clipEndMillis) {
+    fun playPreview(media: MediaPlayer) {
+        runCatching {
+            if (previewSpeed == null) {
+                media.start()
+            } else {
+                // 已准备的播放器设置非零速度就会开始播放。音调随速度变化，与生成片段一致。
+                media.playbackParams = PlaybackParams().setSpeed(previewSpeed).setPitch(previewSpeed)
+            }
+            playerError = ""
+            playing = true
+        }.onFailure { error ->
+            runCatching { media.pause() }
+            playing = false
+            playerError = if (previewSpeed == null) "当前音频无法试听" else "当前速度无法试听"
+            h.Hchat.utils.HLog.e("[Hchat:AudioTransform] 试听失败 speed=$previewSpeed", error)
+        }
+    }
+
+    LaunchedEffect(previewSpeed) {
+        if (previewSpeed == null || !enabled || !prepared || !playing) return@LaunchedEffect
+        val media = player ?: return@LaunchedEffect
+        if (runCatching { media.isPlaying }.getOrDefault(false)) playPreview(media)
+    }
+
+    LaunchedEffect(enabled, player, playing, prepared, clipEnabled, clipStartMillis, clipEndMillis, previewSpeed) {
         val media = player
         if (!enabled && media != null && playing) {
             runCatching { media.pause() }
@@ -9635,7 +9640,8 @@ internal fun AudioTransformPreviewEditor(
                 break
             }
             positionMillis = current
-            delay(80L)
+            val remainingMillis = (end - current) / (previewSpeed ?: 1f)
+            delay(remainingMillis.toLong().coerceIn(16L, 80L))
         }
     }
 
@@ -9667,9 +9673,58 @@ internal fun AudioTransformPreviewEditor(
         playerError.isNotBlank() -> playerError
         !enabled -> "处理中"
         !prepared -> "正在加载"
+        playing && previewSpeed != null -> "播放中 · ${formatVoiceSpeed(previewSpeed)}"
         playing -> "播放中"
         else -> "可试听"
     }
+    @Composable
+    fun PlayButton() {
+        val playEnabled = enabled && prepared
+        Box(
+            modifier = Modifier.size(40.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(
+                    if (playEnabled) {
+                        MiuixTheme.colorScheme.primary
+                    } else {
+                        MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                    }
+                )
+                .clickable(enabled = playEnabled) {
+                    val media = player ?: return@clickable
+                    if (playing) {
+                        runCatching { media.pause() }
+                        playing = false
+                    } else {
+                        val start = if (clipEnabled) {
+                            effectiveClipStart.toInt()
+                        } else {
+                            0
+                        }
+                        val end = if (clipEnabled) {
+                            effectiveClipEnd.toInt()
+                        } else {
+                            durationMillis
+                        }
+                        if (positionMillis < start || positionMillis >= end) {
+                            seekTo(start)
+                        }
+                        playPreview(media)
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                imageVector = if (playing) NavIcons.Pause else NavIcons.Play,
+                contentDescription = if (playing) "暂停" else "播放",
+                colorFilter = ColorFilter.tint(
+                    if (playEnabled) Color.White else MiuixTheme.colorScheme.onSurfaceVariantSummary
+                ),
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+
     Column(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
             Text(
@@ -9683,56 +9738,7 @@ internal fun AudioTransformPreviewEditor(
                 modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val playEnabled = enabled && prepared
-                Box(
-                    modifier = Modifier.size(40.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(
-                            if (playEnabled) {
-                                MiuixTheme.colorScheme.primary
-                            } else {
-                                MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-                            }
-                        )
-                        .clickable(enabled = playEnabled) {
-                            val media = player ?: return@clickable
-                            if (playing) {
-                                runCatching { media.pause() }
-                                playing = false
-                            } else {
-                                val start = if (clipEnabled) {
-                                    effectiveClipStart.toInt()
-                                } else {
-                                    0
-                                }
-                                val end = if (clipEnabled) {
-                                    effectiveClipEnd.toInt()
-                                } else {
-                                    durationMillis
-                                }
-                                if (positionMillis < start || positionMillis >= end) {
-                                    seekTo(start)
-                                }
-                                runCatching {
-                                    media.start()
-                                    playing = true
-                                }.onFailure {
-                                    playerError = "当前音频无法试听"
-                                    playing = false
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        imageVector = if (playing) NavIcons.Pause else NavIcons.Play,
-                        contentDescription = if (playing) "暂停" else "播放",
-                        colorFilter = ColorFilter.tint(
-                            if (playEnabled) Color.White else MiuixTheme.colorScheme.onSurfaceVariantSummary
-                        ),
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
+                PlayButton()
                 Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
                     Text(
                         text = "${formatAudioTransformTime(positionMillis.toLong())} / " +

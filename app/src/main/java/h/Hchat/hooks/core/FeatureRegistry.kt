@@ -11,6 +11,7 @@ import h.Hchat.hooks.items.autovieworiginal.AutoViewOriginalFeature
 import h.Hchat.hooks.items.callmedialimit.CallMediaLimitFeature
 import h.Hchat.hooks.items.callmedialimit.CallRingtoneBlockFeature
 import h.Hchat.hooks.items.chattime.ChatTimeStyleFeature
+import h.Hchat.hooks.items.advancedpin.AdvancedPinFeature
 import h.Hchat.hooks.items.conversationgroup.ConversationGroupFeature
 import h.Hchat.hooks.items.conversationtabs.ConversationTabsFeature
 import h.Hchat.hooks.items.custombottombar.CustomBottomBarFeature
@@ -25,6 +26,7 @@ import h.Hchat.hooks.items.floatingshortcut.FloatingShortcutFeature
 import h.Hchat.hooks.items.forwardlimit.RemoveForwardLimitFeature
 import h.Hchat.hooks.items.gameemoji.GameEmojiFeature
 import h.Hchat.hooks.items.groupleave.GroupLeaveMonitorFeature
+import h.Hchat.hooks.items.groupmanage.GroupManagementFeature
 import h.Hchat.hooks.items.grouplabel.GroupChatLabelFeature
 import h.Hchat.hooks.items.grouplabel.QuickGroupChatLabelFeature
 import h.Hchat.hooks.items.grouprename.GroupRenameMonitorFeature
@@ -131,6 +133,7 @@ object FeatureRegistry {
             .register(AutoReplyFeature())
             .register(AutoMessageForwardFeature())
             .register(ConversationGroupFeature())
+            .register(AdvancedPinFeature())
             .register(ConversationTabsFeature())
             .register(MessageAffixFeature())
             .register(TypingReportBlockFeature())
@@ -183,6 +186,7 @@ object FeatureRegistry {
             .register(SnsAntiRecallFeature())
             .register(MomentsFakeInteractionFeature())
             .register(GroupChatLabelFeature())
+            .register(GroupManagementFeature())
             .register(GroupLeaveMonitorFeature())
             .register(GroupRenameMonitorFeature())
             .register(RemoveMomentsAdsFeature())

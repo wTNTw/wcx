@@ -9,6 +9,7 @@ import h.Hchat.dexkit.DexBridgeHolder
 import h.Hchat.dexkit.DexFinder
 import h.Hchat.event.EventBus
 import h.Hchat.hooks.core.DexInstallScheduler
+import h.Hchat.hooks.core.BaseFeature
 import h.Hchat.hooks.core.Feature
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.api.core.WechatApiFeature
@@ -26,7 +27,7 @@ import h.Hchat.hooks.items.script.ScriptPluginFeature
 import h.Hchat.loader.utils.NativeLibraryLoader
 import h.Hchat.preferences.ConfigStore
 import h.Hchat.ui.UIRegistry
-import de.robv.android.xposed.callbacks.XC_LoadPackage
+import com.Johnny.wcx.loader.compat.XC_LoadPackage
 import h.Hchat.dexkit.DexKitQueryBridge
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.DexKitCacheBridge
@@ -53,6 +54,44 @@ object HchatBootstrap {
     @Volatile
     var bootstrapped: Boolean = false
         private set
+
+    /** 实验室里由本引导按 WePrefs 开关按需安装的 Hchat Feature。 */
+    val LAB_SWITCH_KEYS = setOf(
+        "glass_top_bar_enable", "glass_bottom_bar_enable",
+        "glass_quick_toolbar_enable", "auto_gift_enable"
+    )
+
+    @Volatile private var runtimeContext: FeatureContext? = null
+    private val labFeatures = java.util.concurrent.ConcurrentHashMap<String, BaseFeature>()
+
+    /** 实验室开关变化时即时安装/卸载对应 Feature，无需重启微信。 */
+    fun setLabSwitch(key: String, enabled: Boolean) {
+        if (key !in LAB_SWITCH_KEYS) return
+        val ctx = runtimeContext ?: return
+        val factory: () -> BaseFeature = when (key) {
+            "glass_top_bar_enable" -> ::FloatingChatTopBarFeature
+            "glass_bottom_bar_enable" -> ::FloatingChatFooterFeature
+            "glass_quick_toolbar_enable" -> ::QuickToolbarFeature
+            "auto_gift_enable" -> ::AutoGiftFeature
+            else -> return
+        }
+        runCatching {
+            if (enabled) {
+                if (!labFeatures.containsKey(key)) {
+                    val feature = factory()
+                    feature.onInit(ctx)
+                    feature.install(ctx)
+                    labFeatures[key] = feature
+                    WeLogger.i(TAG, "实验室开关即时安装: $key")
+                }
+            } else {
+                labFeatures.remove(key)?.let { feature ->
+                    feature.onDestroy(ctx)
+                    WeLogger.i(TAG, "实验室开关即时卸载: $key")
+                }
+            }
+        }.onFailure { WeLogger.e(TAG, "实验室开关切换失败: $key", it) }
+    }
 
     fun install(hostContext: Context) {
         if (!android.os.Process.is64Bit()) {
@@ -90,8 +129,20 @@ object HchatBootstrap {
                         // WCX 的 libxposed 加载链没有 LoadPackageParam；api-82 jar 里该类构造器均不可用
                         // （无参与 (String) 都不存在）。优先取 legacy 入口缓存的真实 lpparam，
                         // 取不到就传 null（LegacyChatInputFeature 已改为不依赖 lpparam）。
+                        // standard(API 102) flavor 不含 xp51 legacy 入口，用反射探测，
+                        // 仅在 legacy flavor 存在该类时转换真实 lpparam，standard 直接降级为 null。
                         val lpparam = runCatching {
-                            com.Johnny.wcx.loader.entry.xp51.Xp51HookEntry.getLoadPackageParam()
+                            val entry = Class.forName("com.Johnny.wcx.loader.entry.xp51.Xp51HookEntry")
+                            val legacy = entry.getMethod("getLoadPackageParam").invoke(null) ?: return@runCatching null
+                            fun legacyField(name: String): Any? =
+                                runCatching { legacy.javaClass.getField(name).get(legacy) }.getOrNull()
+                            com.Johnny.wcx.loader.compat.XC_LoadPackage.LoadPackageParam().apply {
+                                packageName = legacyField("packageName") as? String ?: ""
+                                processName = legacyField("processName") as? String ?: ""
+                                classLoader = legacyField("classLoader") as? ClassLoader
+                                appInfo = legacyField("appInfo") as? android.content.pm.ApplicationInfo
+                                isFirstApplication = (legacyField("isFirstApplication") as? Boolean) == true
+                            }
                         }.getOrNull()
                         // DexFinder / DexBridgeHolder 走官方空闲回收托管（30 秒空闲释放 native 资源）
                         DexKitCacheBridge.idleTimeoutMillis = 30_000L
@@ -112,6 +163,7 @@ object HchatBootstrap {
                             bridgeHolder,
                             UIRegistry.get()
                         )
+                        runtimeContext = context
 
                         // 4. 只装脚本最小集：先 onInit（注册设置 provider），再 install。
                         // 群成员变动提醒 = Hchat 的「进退群监控」（上游 groupleave 包完整实现：
@@ -160,6 +212,16 @@ object HchatBootstrap {
                                     continue
                                 }
                                 feature.install(context)
+                                if (feature is BaseFeature) {
+                                    val labKey = when (feature) {
+                                        is FloatingChatTopBarFeature -> "glass_top_bar_enable"
+                                        is FloatingChatFooterFeature -> "glass_bottom_bar_enable"
+                                        is QuickToolbarFeature -> "glass_quick_toolbar_enable"
+                                        is AutoGiftFeature -> "auto_gift_enable"
+                                        else -> null
+                                    }
+                                    if (labKey != null) labFeatures[labKey] = feature
+                                }
                                 WeLogger.i(TAG, "feature 已安装: ${feature.featureId()}")
                             } catch (t: Throwable) {
                                 WeLogger.e(TAG, "install 失败: ${feature.featureId()}", t)

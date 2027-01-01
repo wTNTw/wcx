@@ -77,6 +77,8 @@ object FakeMomentsComments : SwitchFeature(), WeMomentsContextMenuApi.IMenuItems
     private val USERNAME_FIELDS = listOf("username", "userName", "user_name", "d")
     private val CONTENT_FIELDS = listOf("content", "Content", "h")
     private var realSampleLogged = false
+    @Volatile private var detectedTimeField: String? = null
+    private const val MIN_REASONABLE_TIME = 946684800L // 2000-01-01 UTC，秒
 
     /** 一条伪评论配置。 */
     private data class FakeComment(
@@ -105,6 +107,8 @@ object FakeMomentsComments : SwitchFeature(), WeMomentsContextMenuApi.IMenuItems
         if (commentCls == null) {
             WeLogger.w(TAG, "当前微信版本未找到朋友圈评论项类，伪评论功能暂不可用（不影响其它功能）")
         }
+        realSampleLogged = false
+        detectedTimeField = null
         loadConfigs()
         WeMomentsContextMenuApi.addProvider(this)
         WeDatabaseListenerApi.addListener(this)
@@ -182,7 +186,9 @@ object FakeMomentsComments : SwitchFeature(), WeMomentsContextMenuApi.IMenuItems
     private fun clearFakeComments(snsId: Long) {
         val old = configs.remove(snsId) ?: return
         saveConfigs()
+        var updatedObj: SnsObject? = null
         val ok = WeMomentsApi.rewriteSnsInfoAttrBuf(snsId) { obj ->
+            updatedObj = obj
             val listField = runCatching { obj.javaClass.getField("CommentUserList") }.getOrNull()
             @Suppress("UNCHECKED_CAST")
             val list = listField?.get(obj) as? MutableList<Any>
@@ -193,7 +199,7 @@ object FakeMomentsComments : SwitchFeature(), WeMomentsContextMenuApi.IMenuItems
                 runCatching { obj.javaClass.getField("CommentCount").set(obj, list.size) }
             }
         }
-        refreshMomentsLists()
+        refreshMomentsLists(snsId, updatedObj)
         showToast(if (ok) "已清除伪评论" else "已清除配置，刷新朋友圈后生效")
         WeLogger.i(TAG, "已清除伪评论 snsId=$snsId count=${old.size} rewriteOk=$ok")
     }
@@ -411,10 +417,17 @@ object FakeMomentsComments : SwitchFeature(), WeMomentsContextMenuApi.IMenuItems
         configs[snsId] = list
         saveConfigs()
 
+        var updatedObj: SnsObject? = null
         val ok = WeMomentsApi.rewriteSnsInfoAttrBuf(snsId) { obj ->
-            injectComments(obj, list)
+            val publishTime = readPublishTime(obj, snsId)
+            val nowSec = System.currentTimeMillis() / 1000L
+            val refreshed = list.map { it.copy(createTime = randomCommentTime(publishTime, nowSec)) }.toMutableList()
+            configs[snsId] = refreshed
+            saveConfigs()
+            injectComments(obj, refreshed)
+            updatedObj = obj
         }
-        refreshMomentsLists()
+        refreshMomentsLists(snsId, updatedObj)
         val added = list.size - before
         if (ok) {
             showToast("已添加 $added 条伪评论")
@@ -463,7 +476,14 @@ object FakeMomentsComments : SwitchFeature(), WeMomentsContextMenuApi.IMenuItems
 
         val snsObj = SnsObject()
         method.invoke(snsObj, buf)
-        injectComments(snsObj, list)
+        val publishTime = readPublishTime(snsObj, snsId)
+        val nowSec = System.currentTimeMillis() / 1000L
+        val refreshed = list.map { fc ->
+            if (publishTime > 0 && fc.createTime in publishTime..nowSec) fc
+            else fc.copy(createTime = randomCommentTime(publishTime, nowSec))
+        }.toMutableList()
+        configs[snsId] = refreshed
+        injectComments(snsObj, refreshed)
         values.put("attrBuf", snsObj.toByteArray())
         WeLogger.d(TAG, "写库前补回 ${list.size} 条伪评论 snsId=$snsId")
     }
@@ -512,9 +532,20 @@ object FakeMomentsComments : SwitchFeature(), WeMomentsContextMenuApi.IMenuItems
             WeLogger.w(TAG, "评论项字段结构已变更，跳过写入伪评论以避免写入空对象")
             return null
         }
+        val timeNames = buildList {
+            add("createTime")
+            add("create_time")
+            add("CreateTime")
+            detectedTimeField?.let { add(it) }
+            // 8.0.81 评论项混淆为 ci5.dk6：DEX 交叉引用确认 jj6.m(秒级时间) -> dk6.i
+            add("i")
+        }
+        val timeOk = setNumericField(item, timeNames, fc.createTime.toLong())
+        if (!timeOk) {
+            WeLogger.w(TAG, "评论项时间字段未识别[${item.javaClass.name}]，伪评论时间将显示 1970；请在该条朋友圈真实评论一次后重试")
+        }
         if (commentCls?.name != OBSCURED_COMMENT_CLASS) {
             setStringField(item, listOf("nickname", "nickName"), fc.name)
-            setLongField(item, listOf("createTime", "create_time", "CreateTime"), fc.createTime.toLong())
             setIntField(item, listOf("commentId", "comment_id"), (System.nanoTime() and 0x7FFFFFFF).toInt())
         }
         return item
@@ -542,6 +573,46 @@ object FakeMomentsComments : SwitchFeature(), WeMomentsContextMenuApi.IMenuItems
             }.getOrDefault("${f.name}=?")
         }
         WeLogger.i(TAG, "真实评论项字段样本[${first.javaClass.name}]: $sample")
+        val nowSec = System.currentTimeMillis() / 1000L
+        val timeField = first.javaClass.declaredFields.firstOrNull { f ->
+            if (f.type != Int::class.javaPrimitiveType && f.type != Long::class.javaPrimitiveType) return@firstOrNull false
+            runCatching {
+                f.isAccessible = true
+                val v = when (f.type) {
+                    Int::class.javaPrimitiveType -> f.getInt(first).toLong()
+                    else -> f.getLong(first)
+                }
+                v in MIN_REASONABLE_TIME..(nowSec + 86400L)
+            }.getOrDefault(false)
+        }
+        if (timeField != null) {
+            detectedTimeField = timeField.name
+            WeLogger.i(TAG, "真实评论时间字段[${first.javaClass.name}]: ${timeField.name}(${timeField.type.simpleName})")
+        }
+    }
+
+    /** 读取该条朋友圈发布时间（秒）：优先 SnsObject，其次 SnsInfo.getCreateTime()。 */
+    private fun readPublishTime(obj: SnsObject, snsId: Long): Long {
+        val fromObj = readSecondsField(obj, listOf("createTime", "create_time", "CreateTime"))
+        if (fromObj in MIN_REASONABLE_TIME..(System.currentTimeMillis() / 1000L + 86400L)) return fromObj
+        return runCatching {
+            val info = WeMomentsApi.getSnsInfoBySnsId(snsId) ?: return@runCatching 0L
+            (info.javaClass.methods.firstOrNull { it.name == "getCreateTime" && it.parameterCount == 0 }
+                ?.invoke(info) as? Number)?.toLong() ?: 0L
+        }.getOrDefault(0L)
+    }
+
+    private fun readSecondsField(target: Any, names: List<String>): Long {
+        val f = findField(target.javaClass, names, null) ?: return 0L
+        return runCatching { (f.get(target) as? Number)?.toLong() ?: 0L }.getOrDefault(0L)
+    }
+
+    /** 伪评论时间随机落在 [朋友圈发布时间, 当前真实时间] 闭区间内（秒级）。 */
+    private fun randomCommentTime(publishTime: Long, nowSec: Long): Int {
+        val safeNow = nowSec.coerceAtLeast(MIN_REASONABLE_TIME)
+        val start = publishTime.takeIf { it in MIN_REASONABLE_TIME..safeNow } ?: safeNow
+        if (start >= safeNow) return safeNow.toInt()
+        return (start + kotlin.random.Random.nextLong(0, safeNow - start + 1)).toInt()
     }
 
     // ── 反射工具 ───────────────────────────────────────────────
@@ -564,6 +635,19 @@ object FakeMomentsComments : SwitchFeature(), WeMomentsContextMenuApi.IMenuItems
     private fun setIntField(target: Any, names: List<String>, value: Int) {
         val f = findField(target.javaClass, names, Int::class.javaPrimitiveType) ?: return
         runCatching { f.setInt(target, value) }
+    }
+
+    private fun setNumericField(target: Any, names: List<String>, value: Long): Boolean {
+        val f = findField(target.javaClass, names, null) ?: return false
+        return runCatching {
+            when (f.type) {
+                Int::class.javaPrimitiveType -> f.setInt(target, value.toInt())
+                Long::class.javaPrimitiveType -> f.setLong(target, value)
+                Short::class.javaPrimitiveType -> f.setShort(target, value.toShort())
+                else -> return false
+            }
+            true
+        }.getOrDefault(false)
     }
 
     private fun findField(clazz: Class<*>, names: List<String>, type: Class<*>?): Field? {
@@ -651,7 +735,7 @@ object FakeMomentsComments : SwitchFeature(), WeMomentsContextMenuApi.IMenuItems
      * 改库后朋友圈列表不会自己刷新（微信只在收到服务端回包时重建列表）。
      * 这里遍历所有存活 Activity，对朋友圈相关页调一次 notifyDataSetChanged。
      */
-    internal fun refreshMomentsLists() {
+    internal fun refreshMomentsLists(snsId: Long? = null, updated: SnsObject? = null) {
         runCatching {
             val atCls = Class.forName("android.app.ActivityThread")
             val current = atCls.getMethod("currentActivityThread").invoke(null) ?: return
@@ -662,20 +746,103 @@ object FakeMomentsComments : SwitchFeature(), WeMomentsContextMenuApi.IMenuItems
                     record!!.javaClass.getField("activity").get(record) as? Activity
                 }.getOrNull() ?: return@forEach
                 if (!activity.javaClass.name.startsWith("com.tencent.mm.plugin.sns")) return@forEach
+                val detailPage = activity.javaClass.name.contains("SnsCommentDetailUI")
+                if (snsId != null && updated != null && (activityMatchesSnsId(activity, snsId) || detailPage)) {
+                    syncCachedSnsObject(activity, updated)
+                    refreshRecyclerIn(activity.window?.decorView, snsId, updated)
+                } else {
+                    refreshRecyclerIn(activity.window?.decorView)
+                }
                 invokeNoArg(activity, "notifyDataSetChanged")
-                refreshRecyclerIn(activity.window?.decorView)
             }
         }.onFailure { WeLogger.w(TAG, "refreshMomentsLists failed: ${it.message}") }
     }
 
-    private fun refreshRecyclerIn(view: android.view.View?) {
+    private fun activityMatchesSnsId(activity: Activity, snsId: Long): Boolean {
+        val unsigned = java.lang.Long.toUnsignedString(snsId)
+        var c: Class<*>? = activity.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                if (java.lang.reflect.Modifier.isStatic(f.modifiers)) continue
+                val v = runCatching { f.isAccessible = true; f.get(activity) }.getOrNull() ?: continue
+                val matched = when (v) {
+                    is Number -> v.toLong() == snsId
+                    is String -> v == unsigned || v == snsId.toString()
+                    else -> false
+                }
+                if (matched) return true
+            }
+            c = c.superclass
+        }
+        return false
+    }
+
+    /** 把数据库里的新 SnsObject 同步到详情页内存缓存，使评论/点赞即时可见。 */
+    private fun syncCachedSnsObject(holder: Any, updated: SnsObject) {
+        val copyFields = listOf(
+            "CommentUserList", "CommentUserListCount", "CommentCount",
+            "LikeUserList", "LikeUserListCount", "LikeCount", "LikeFlag"
+        )
+        val visited = java.util.IdentityHashMap<Any, Boolean>()
+        val queue = ArrayDeque<Any>()
+        queue.add(holder)
+        var scanned = 0
+        while (queue.isNotEmpty() && scanned < 600) {
+            val obj = queue.removeFirst()
+            if (visited.put(obj, true) != null) continue
+            scanned++
+            if (obj is SnsObject && obj !== updated) {
+                copyFields.forEach { name ->
+                    runCatching {
+                        val src = findField(updated.javaClass, listOf(name), null) ?: return@runCatching
+                        val dst = findField(obj.javaClass, listOf(name), null) ?: return@runCatching
+                        dst.set(obj, src.get(updated))
+                    }
+                }
+                continue
+            }
+            var c: Class<*>? = obj.javaClass
+            while (c != null && c != Any::class.java) {
+                for (f in c.declaredFields) {
+                    if (java.lang.reflect.Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
+                    val v = runCatching { f.isAccessible = true; f.get(obj) }.getOrNull() ?: continue
+                    if (v is MutableList<*> && commentCls != null && v.firstOrNull()?.javaClass == commentCls) {
+                        // 详情页 CommentListAdapter.d 直接持有评论项列表，同步替换后 notifyDataSetChanged 即时生效
+                        val refreshed = runCatching {
+                            findField(updated.javaClass, listOf("CommentUserList"), null)?.get(updated) as? List<*>
+                        }.getOrNull()
+                        if (refreshed != null) {
+                            @Suppress("UNCHECKED_CAST")
+                            val target = v as MutableList<Any>
+                            target.clear()
+                            target.addAll(refreshed.filterNotNull())
+                        }
+                    }
+                    if (v is SnsObject || v is androidx.recyclerview.widget.RecyclerView.Adapter<*> ||
+                        v is android.widget.ListAdapter || v is List<*> || v is android.view.View
+                    ) {
+                        queue.add(v)
+                    }
+                }
+                c = c.superclass
+            }
+        }
+    }
+
+    private fun refreshRecyclerIn(view: android.view.View?, snsId: Long? = null, updated: SnsObject? = null) {
         if (view == null) return
         if (view is androidx.recyclerview.widget.RecyclerView) {
+            if (snsId != null && updated != null) view.adapter?.let { syncCachedSnsObject(it, updated) }
             runCatching { view.adapter?.notifyDataSetChanged() }
             return
         }
+        if (view is android.widget.ListView) {
+            if (snsId != null && updated != null) view.adapter?.let { syncCachedSnsObject(it, updated) }
+            runCatching { (view.adapter as? android.widget.BaseAdapter)?.notifyDataSetChanged() }
+            return
+        }
         if (view is android.view.ViewGroup) {
-            for (i in 0 until view.childCount) refreshRecyclerIn(view.getChildAt(i))
+            for (i in 0 until view.childCount) refreshRecyclerIn(view.getChildAt(i), snsId, updated)
         }
     }
 

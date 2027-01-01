@@ -46,8 +46,8 @@ android {
         targetSdk = libs.versions.targetSdk.get().toInt()
         // 版本号单一数据源：CI（.github/workflows/ci.yml）直接读取此处，
         // 发版时只需在此递增 versionCode / versionName
-        versionCode = 351
-        versionName = "v351"
+        versionCode = 352
+        versionName = "v352"
 
         buildConfigField("String", "COMMIT_HASH", "\"${gitHash}\"")
         buildConfigField("String", "TAG", "\"WCX\"")
@@ -69,10 +69,7 @@ android {
     //              META-INF/xposed/*), placed in the `standard` flavor source set.
     //  - legacy:   omits both, so frameworks with poor libxposed compatibility fall
     //              back to the traditional de.robv entry (Xp51HookEntry via
-    //              assets/xposed_init, which lives in `src/xposed` and is shared by both).
-    //
-    // assets/xposed_init intentionally is not in `main`: the Zygisk payload
-    // (built with -PwcxZygisk=true) must not advertise any Xposed entry point.
+    //              assets/xposed_init, isolated to `src/legacy` by upstream).
     flavorDimensions += "entrypoint"
     productFlavors {
         create("standard") {
@@ -99,10 +96,6 @@ android {
 
     if (zygiskPayload) {
         apply(from = rootProject.file("zygisk/payload.gradle"))
-    } else {
-        // assets/xposed_init lives here so the Zygisk payload has no Xposed entry.
-        sourceSets["standard"].assets.srcDir("src/xposed/assets")
-        sourceSets["legacy"].assets.srcDir("src/xposed/assets")
     }
 
     sourceSets["main"].jniLibs.directories += "src/main/jniLibs"
